@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace WordPress at `https://www.os-robot.com` with a static VitePress site on the existing Aruba hosting, keeping every indexed URL working and adding the user manual.
+> **Changed on 2026-12-27:** the site goes to the user's VPS (Ubuntu, nginx) instead of the Aruba web hosting, together with release 1.3.0. Tasks 0 to 5 are done and stay here as a record: where they mention FTP, `.htaccess` or `_site-test`, Tasks 6 and 7 replace them.
 
-**Architecture:** A VitePress project in `OSRobot.Website/` builds the current pages plus a manual generated from `docs/user-manual/` (which stays the only source of the manual). The build output is uploaded by FTP to the current Aruba web folder, and an `.htaccess` file maps every retired WordPress URL. Release zips live on GitHub Releases. DNS and email aren't touched.
+**Goal:** Replace WordPress at `https://www.os-robot.com` with a static VitePress site on the user's VPS, keeping every indexed URL working and adding the user manual.
+
+**Architecture:** A VitePress project in `OSRobot.Website/` builds the current pages plus a manual generated from `docs/user-manual/` (which stays the only source of the manual). `npm run deploy` copies the build to the VPS over SSH, where nginx serves it and redirects every retired WordPress URL. Release zips live on GitHub Releases. Only the website's DNS records change; email stays as it is.
 
 **Tech Stack:** VitePress 1.6.4, Node 20, `node:test`, Apache `.htaccess` on Aruba hosting, GitHub Releases.
 
@@ -14,11 +16,13 @@
 
 ## Decisions
 
-- **Hosting:** stay on Aruba for now. No DNS, name server or email record changes of any kind.
-- **Publishing:** build locally and upload by FTP. Automated deployment is left out until manual uploads become a nuisance.
+- **Hosting (decided 2026-12-27):** the VPS that already runs mycrohnlog, as a second nginx site. DNS stays at Aruba, and only the four website records change. The Aruba web hosting is cancelled later.
+- **Web server:** nginx with certbot, because the VPS already uses both. Caddy would have been simpler on an empty server.
+- **First certificate:** obtained through DNS before go-live, so HTTPS works from the first visit and the whole site can be tested on the VPS while the public still sees WordPress.
+- **Publishing:** `npm run deploy` over SSH, with one folder per release and a `current` link.
 - **Zips:** use GitHub Releases. `dlm_uploads` answers 403 to direct requests, new releases already go to GitHub, and the zips stay out of the site's uploads.
-- **Versions offered (decided 2026-11-01):** only the latest, 1.2.0. Old download links redirect to `/downloads/`, GitHub releases are left as they are, and Task 4's zip uploads are no longer needed.
-- **Rollback:** WordPress stays on the server, switched off rather than deleted, until the new site has proved itself.
+- **Versions offered (decided 2026-11-01):** only the latest (1.3.0 from 2026-12-27). Old download links redirect to `/downloads/`, GitHub releases are left as they are, and Task 4's zip uploads are no longer needed.
+- **Rollback:** WordPress stays untouched on the Aruba hosting until the new site has proved itself. Going back means restoring the old DNS values.
 - **Later option:** moving to Cloudflare Pages stays possible. These URLs, pages and zips carry over, and only `.htaccess` would need converting.
 
 ## Global Constraints
@@ -349,30 +353,42 @@ test("downloads page links straight to GitHub", () => {
   - `https://os-robot.com/quick-start/` and `http://www.os-robot.com/quick-start/` return 301 to `https://www.os-robot.com/quick-start/`.
 - [ ] **Step 2: Prove it detects failure.** Run it while WordPress is still live. Expected: non-zero exit, listing at least the download redirects and `/manual/`. Those failures are correct at this stage.
 
-### Task 6: Go live [You + Claude]
+### Task 6: Release 1.3.0 and go live on the VPS [You + Claude]
 
-Pick a quiet time. The switch takes minutes, with a short period where pages may be mixed.
+**Files:** `OSRobot.Website/nginx/os-robot.conf`, `scripts/deploy.mjs`, `scripts/check-urls.mjs`, `scripts/oldUrls.mjs`.
+
+Facts measured on 2026-12-27:
+
+| Item | Value |
+|---|---|
+| VPS | Ubuntu with nginx 1.24.0 and certbot. Already serves mycrohnlog. Its address, `<VPS address>` below, stays out of this public repository |
+| Current DNS, needed for a rollback | `os-robot.com` and `www`: A `89.46.106.72`, AAAA `2a00:6d40:4:3::c248:72`, lifetime 1 hour |
+| Email | MX `mx.os-robot.com` (Aruba) and SPF `include:_spf.aruba.it`: not to be touched |
+
+- [ ] **Step 1 [You]: Commit and push,** then build `os-robot_v1_3_0.zip` and publish release `v1.3.0` on GitHub from `master`. If that isn't on December 28, 2026, change the date in `downloads/index.md`.
+- [ ] **Step 2 [You]: Add the `os-robot-vps` host to `~/.ssh/config`** (see `OSRobot.Website/README.md`).
+- [ ] **Step 3 [You]: Get the certificate,** on the VPS. Certbot asks for two TXT records, `_acme-challenge` and `_acme-challenge.www`: add them in Aruba's DNS panel, and continue only when they are visible from outside.
+
+  `certbot certonly --manual --preferred-challenges dns --cert-name os-robot.com -d os-robot.com -d www.os-robot.com`
+- [ ] **Step 4 [You]: Publish the files.** Run `npm run deploy` in `OSRobot.Website`.
+- [ ] **Step 5 [You]: Turn on the nginx site.** Copy `nginx/os-robot.conf` to `/etc/nginx/sites-available/os-robot`, link it into `sites-enabled`, and run `nginx -t && systemctl reload nginx`. mycrohnlog's file isn't changed, and a config that fails the test isn't loaded.
+- [ ] **Step 6: Test the VPS before the public sees it.** Run `npm run check-urls -- <VPS address>`. Expected: "All URLs OK". Also check that `https://www.mycrohnlog.com` still works.
+- [ ] **Step 7 [You]: Switch DNS.** In Aruba's panel, for both `os-robot.com` and `www`: set the A record to `<VPS address>` and delete the AAAA record. Change nothing else.
+- [ ] **Step 8: Check the live site** once DNS answers with the new address: `npm run check-urls`, then a look in the browser.
+- [ ] **Step 9 [You]: Turn on automatic certificate renewal,** on the VPS. The first certificate can't renew by itself and expires after 90 days at most.
+
+  `certbot certonly --nginx --force-renewal --cert-name os-robot.com -d os-robot.com -d www.os-robot.com --deploy-hook "systemctl reload nginx"`
+
+  Then `certbot renew --cert-name os-robot.com --dry-run` must succeed. Delete the two TXT records.
+- [ ] **Step 10 [You]: Submit `https://www.os-robot.com/sitemap.xml` in Search Console,** and send and receive one test email.
+
+**Rollback:** restore the A and AAAA values in the table above. WordPress is still running there.
+
+### Task 7: Monitor, then cancel the Aruba hosting [You + Claude]
 
 **Files:** none in the repo.
 
-- [ ] **Step 1 [You]: Sign off on the local preview,** including a phone-sized viewport, and decide on committing and merging `website` into `master`. The published manual comes from `master`, so features still on `11_Dev` appear when that branch merges and the site is rebuilt.
-- [ ] **Step 2: Build from `master`.** Run: `npm ci && npm run build && npm test`. Expected: PASS.
-- [ ] **Step 3 [You]: Take a fresh backup** of the files and database.
-- [ ] **Step 4 [You]: Save a listing of the web folder, then rename on the server.** The listing shows whether `robots.txt` or a favicon already exists, which the rollback would otherwise delete rather than restore. In the web folder, rename: `index.php` → `index.php.off` and `.htaccess` → `.htaccess.wordpress`. WordPress's files stay in place but stop answering.
-- [ ] **Step 5 [You]: Upload the contents of `.vitepress/dist` to the web folder,** including the hidden `.htaccess`. Delete nothing. The images merge into the existing `wp-content/uploads` folders.
-- [ ] **Step 6 [You]: Purge Aruba's page cache,** if Task 0, Step 5 found one.
-- [ ] **Step 7: Run the checker.** Run: `node scripts/check-urls.mjs`. Expected: exit 0. If it can't be made to pass in the same session, roll back.
-- [ ] **Step 8: Look through the live site in the browser,** including the home page, navigation, search, one manual chapter and one download.
-- [ ] **Step 9 [You]: Submit `https://www.os-robot.com/sitemap.xml` in Search Console,** remove the old `wp-sitemap.xml` entry if listed, and use URL Inspection on the 5 main pages.
-- [ ] **Step 10 [You]: Test email once** in each direction. Nothing here should affect it, but it's a quick reassurance.
-
-**Rollback:** delete the uploaded `.htaccess`; rename `.htaccess.wordpress` and `index.php.off` back; and remove the new `index.html`, `404.html`, `sitemap.xml`, `robots.txt`, `favicon.jpeg`, `hashmap.json`, `vp-icons.css`, `assets/`, `downloads/`, `installation/`, `quick-start/`, `privacy-terms-of-use/` and `manual/`. Real folders override WordPress's URLs, so they must go. Purge the cache. If that doesn't restore the site, restore the Step 3 backup.
-
-### Task 7: Monitor, then retire WordPress [You + Claude]
-
-**Files:** none in the repo.
-
-- [ ] **Step 1: Check after 1, 7 and 28 days.** Re-run the checker. **[You]** send the Pages and Queries exports, and Claude compares them with the Task 0 baseline, adding redirects for any new 404s.
-- [ ] **Step 2: Follow up after 4 stable weeks.** Rewrite `/installation/` and `/quick-start/` to match the current manual as separate changes. They have known errors (for example `JobEnginConfig`, and mixed `os-robot`/`osrobot` paths).
-- [ ] **Step 3 [You]: Retire WordPress after at least 30 days with no rollback.** Keep the backups off the server. Remove `wp-admin/`, `wp-includes/`, `wp-content/plugins/`, `wp-content/themes/`, the `wp-*.php` files (including `wp-config.php`), `xmlrpc.php`, `index.php.off`, `.htaccess.wordpress` and `wp-content/uploads/dlm_uploads/`. Delete the WordPress database last. This is permanent, so Claude lists exactly what remains first and you do the deleting.
-- [ ] **Step 4: Remove the `RedirectMatch 404` line only if you want to,** and re-run the checker. Keeping it is harmless and cuts down on bot noise.
+- [ ] **Step 1: Check after 1, 7 and 28 days.** Re-run the checker. **[You]** send the Search Console Pages and Queries exports, and Claude adds redirects for any new 404s.
+- [ ] **Step 2 [You]: Ask Aruba what the web hosting plan includes.** The domain, its DNS panel and the mailboxes must survive the cancellation. The VPS is a separate Aruba service and must stay.
+- [ ] **Step 3 [You]: After at least 30 days with no rollback, back up and cancel.** Save the files and the database outside Aruba first. Cancelling is permanent, and it ends the rollback.
+- [ ] **Step 4: Rewrite `/installation/` and `/quick-start/`** to match the current manual, as separate changes. They have known errors (for example `JobEnginConfig`, and mixed `os-robot`/`osrobot` paths).

@@ -2,12 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Checks the published site against every URL that has to keep working, because a
-// broken URL costs search ranking. Run it right after each upload: `npm run check-urls`.
-// Redirects use HEAD so that, while WordPress is live, no download gets counted or sent.
+// broken URL costs search ranking. Run it right after each deploy: `npm run check-urls`.
+// With an address, `npm run check-urls -- 203.0.113.5` checks that server whatever DNS says,
+// to test a new server before the domain points to it.
 
+import dns from "node:dns";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { oldUrls } from "./oldUrls.mjs";
 import { slugFor } from "./sync-manual.mjs";
 
 const _site = "https://www.os-robot.com";
@@ -18,15 +21,8 @@ const _pages = {
   "/quick-start/": "Quick start – OS-Robot",
   "/privacy-terms-of-use/": "Privacy &amp; terms of use – OS-Robot",
 };
-const _hiddenPaths = [
-  "/wp-login.php",
-  "/xmlrpc.php",
-  "/wp-admin/",
-  "/wp-content/plugins/download-monitor/download-monitor.php",
-  "/wp-content/",
-  "/wp-content/index.php",
-  "/index.php.off",
-];
+// WordPress's own paths, which bots keep asking for, and a folder that has no page
+const _missingPaths = ["/wp-login.php", "/xmlrpc.php", "/wp-admin/", "/wp-content/", "/assets/"];
 
 const _websiteDir = fileURLToPath(new URL("..", import.meta.url));
 const _failures = [];
@@ -41,11 +37,21 @@ function _filesUnder(dir) {
   );
 }
 
-async function _checkRedirect(url, target, { prefixOnly = false } = {}) {
+// Several at a time, because one by one takes minutes, but few enough not to strain the server
+async function _checkEach(items, check) {
+  const queue = [...items];
+  const worker = async () => {
+    while (queue.length) {
+      await check(queue.shift());
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+}
+
+async function _checkRedirect(url, target) {
   const response = await fetch(url, { method: "HEAD", redirect: "manual" });
   const location = response.headers.get("location") ?? "";
-  const matches = prefixOnly ? location.startsWith(target) : location === target;
-  if (response.status !== 301 || !matches) {
+  if (response.status !== 301 || location !== target) {
     _fail(url, `expected 301 to ${target}, got ${response.status} ${location}`);
   }
 }
@@ -71,29 +77,25 @@ export function publishedAssets() {
   );
 }
 
-export function expandRedirects(htaccess) {
-  const redirects = [];
-  for (const line of htaccess.split(/\r?\n/)) {
-    const rule = line.trim().match(/^RedirectMatch\s+301\s+\^(\S+)\s+(\S+)$/);
-    if (!rule || rule[1].includes("(")) {
-      continue;
-    }
-    const [, pattern, target] = rule;
-    const path = pattern.replace(/\\\./g, ".");
-    if (path.endsWith("/?$")) {
-      const base = path.slice(0, -"/?$".length);
-      redirects.push({ path: base, target }, { path: `${base}/`, target });
-    } else if (path.endsWith("$")) {
-      redirects.push({ path: path.slice(0, -1), target });
+// A replacement for dns.lookup that finds the site at the given address.
+export function lookupVia(address, lookup) {
+  return (host, options, callback) => {
+    if (host !== "os-robot.com" && host !== "www.os-robot.com") {
+      lookup(host, options, callback);
+    } else if (options.all) {
+      callback(null, [{ address, family: 4 }]);
     } else {
-      redirects.push({ path: `${path}uncategorized/`, target });
+      callback(null, address, 4);
     }
-  }
-  return redirects;
+  };
 }
 
 async function _run() {
-  const redirects = expandRedirects(readFileSync(join(_websiteDir, "public", ".htaccess"), "utf8"));
+  const server = process.argv[2];
+  if (server) {
+    dns.lookup = lookupVia(server, dns.lookup);
+  }
+
   const chapters = readdirSync(join(_websiteDir, "..", "docs", "user-manual"))
     .filter((file) => file.endsWith(".md"))
     .map((file) => `/manual/${slugFor(file) ? `${slugFor(file)}/` : ""}`);
@@ -101,7 +103,7 @@ async function _run() {
     file.slice(join(_websiteDir, "public").length).replaceAll("\\", "/"),
   );
 
-  for (const [path, title] of Object.entries(_pages)) {
+  await _checkEach(Object.entries(_pages), async ([path, title]) => {
     const response = await _checkStatus(_site + path, "GET", 200);
     if (!(await response.text()).includes(`<title>${title}</title>`)) {
       _fail(_site + path, `title is not "${title}"`);
@@ -109,38 +111,35 @@ async function _run() {
     if (path !== "/") {
       await _checkRedirect(_site + path.slice(0, -1), _site + path);
     }
-  }
+  });
 
-  for (const path of chapters) {
+  await _checkEach(chapters, async (path) => {
     await _checkStatus(_site + path, "GET", 200);
     await _checkRedirect(_site + path.slice(0, -1), _site + path);
-  }
+  });
 
-  for (const path of publishedAssets()) {
-    await _checkStatus(_site + path, "HEAD", 200);
-  }
+  await _checkEach(publishedAssets(), (path) => _checkStatus(_site + path, "HEAD", 200));
 
-  for (const path of images) {
+  await _checkEach(images, async (path) => {
     const response = await _checkStatus(_site + path, "HEAD", 200);
     if (!response.headers.get("content-type")?.startsWith("image/")) {
       _fail(_site + path, `not served as an image: ${response.headers.get("content-type")}`);
     }
-  }
+  });
 
-  for (const { path, target } of redirects) {
-    await _checkRedirect(_site + path, target);
-  }
+  await _checkEach(oldUrls, ({ path, target }) => _checkRedirect(_site + path, _site + target));
+  // Old download links often carry a query, which must not get in the way.
+  await _checkRedirect(`${_site}/download/254/?tmstv=1793477260`, `${_site}/downloads/`);
 
-  const downloads = redirects.filter(({ path }) => path.startsWith("/download/"));
-  await _checkRedirect(`${_site}/download/254/?tmstv=1793477260`, downloads[0].target, { prefixOnly: true });
-  for (const target of new Set(downloads.map((download) => download.target))) {
-    const response = await fetch(target, { method: "HEAD" });
+  const downloads = readFileSync(join(_websiteDir, "downloads", "index.md"), "utf8");
+  for (const [zip] of downloads.matchAll(/https:[^)]+\.zip/g)) {
+    const response = await fetch(zip, { method: "HEAD" });
     if (!response.ok) {
-      _fail(target, `download target answers ${response.status}`);
+      _fail(zip, `download answers ${response.status}`);
     }
   }
 
-  for (const path of _hiddenPaths) {
+  for (const path of _missingPaths) {
     await _checkStatus(_site + path, "HEAD", 404);
   }
 
@@ -150,8 +149,6 @@ async function _run() {
   }
   await _checkStatus(`${_site}/sitemap.xml`, "GET", 200);
   await _checkStatus(`${_site}/robots.txt`, "GET", 200);
-
-  await _checkStatus(`${_site}/.htaccess.wordpress`, "HEAD", 403);
 
   for (const url of [
     "https://os-robot.com/quick-start/",

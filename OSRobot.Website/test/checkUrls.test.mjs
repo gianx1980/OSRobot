@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { publishedAssets, expandRedirects } from "../scripts/check-urls.mjs";
+import { lookupVia, publishedAssets } from "../scripts/check-urls.mjs";
 
 test("publishedAssets lists the build's scripts and styles as encoded URLs", () => {
   const assets = publishedAssets();
@@ -14,30 +14,25 @@ test("publishedAssets lists the build's scripts and styles as encoded URLs", () 
   assert.ok(assets.some((path) => path.includes("%40localSearchIndex")));
 });
 
-test("expandRedirects tries an optional slash both ways", () => {
-  assert.deepEqual(expandRedirects("RedirectMatch 301 ^/feed/?$ https://x.test/"), [
-    { path: "/feed", target: "https://x.test/" },
-    { path: "/feed/", target: "https://x.test/" },
-  ]);
+function _resolve(lookup, host, options) {
+  return new Promise((resolve, reject) => {
+    lookup(host, options, (error, address, family) => (error ? reject(error) : resolve({ address, family })));
+  });
+}
+
+const _dns = (host, options, callback) => callback(null, "192.0.2.1", 4);
+
+test("lookupVia sends the site's names to the given server", async () => {
+  const lookup = lookupVia("203.0.113.5", _dns);
+  for (const host of ["os-robot.com", "www.os-robot.com"]) {
+    assert.deepEqual(await _resolve(lookup, host, {}), { address: "203.0.113.5", family: 4 });
+    // Node asks for every address when it chooses between IPv4 and IPv6 itself.
+    assert.deepEqual((await _resolve(lookup, host, { all: true })).address, [{ address: "203.0.113.5", family: 4 }]);
+  }
 });
 
-test("expandRedirects unescapes dots", () => {
-  assert.deepEqual(expandRedirects("RedirectMatch 301 ^/a\\.xml$ https://x.test/b.xml"), [
-    { path: "/a.xml", target: "https://x.test/b.xml" },
-  ]);
-});
-
-test("expandRedirects gives an open-ended prefix a sample path", () => {
-  assert.deepEqual(expandRedirects("RedirectMatch 301 ^/category/ https://x.test/"), [
-    { path: "/category/uncategorized/", target: "https://x.test/" },
-  ]);
-});
-
-test("expandRedirects ignores comments, 404 rules and the capture-group slash rule", () => {
-  const htaccess = [
-    "# RedirectMatch 301 ^/old$ https://x.test/",
-    "RedirectMatch 404 ^/(wp-admin)",
-    "RedirectMatch 301 ^/(a|b)$ https://x.test/$1/",
-  ].join("\r\n");
-  assert.deepEqual(expandRedirects(htaccess), []);
+test("lookupVia leaves other names, such as GitHub's, to DNS", async () => {
+  const lookup = lookupVia("203.0.113.5", _dns);
+  assert.equal((await _resolve(lookup, "github.com", {})).address, "192.0.2.1");
+  assert.equal((await _resolve(lookup, "not-os-robot.com", {})).address, "192.0.2.1");
 });

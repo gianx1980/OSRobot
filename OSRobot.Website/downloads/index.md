@@ -13,4 +13,4 @@ The use of OS-Robot is at the user’s own risk. Before using the software, make
 
 ### Latest version
 
-[OS-Robot 1.2.0](https://github.com/gianx1980/OSRobot/releases/download/v1.2.0/os-robot_v1_2_0.zip) (Released on October 21, 2026)
+[OS-Robot 1.3.0](https://github.com/gianx1980/OSRobot/releases/download/v1.3.0/os-robot_v1_3_0.zip) (Released on December 28, 2026)
