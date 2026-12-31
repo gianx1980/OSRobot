@@ -408,3 +408,7 @@ OSRobot.Server/Data/config.db-*
 # by the job editor. Local to each installation (it can hold connection credentials).
 OSRobot.Server/Data/jobs.json
 OSRobot.Server/Data/jobs.json.*
+
+# Runtime encryption keys of the secrets - created on first start. Local to each installation:
+# with config.db they decrypt its secrets, and on Linux they may not be encrypted themselves.
+OSRobot.Server/Data/keys/
